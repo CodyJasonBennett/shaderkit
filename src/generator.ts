@@ -1,4 +1,5 @@
-import { type AST, type Program } from './ast.js'
+import { type AST, type Expression, type Program } from './ast.js'
+import { INFIX_OPERATOR_PRECEDENCE_LEFT } from './parser.js'
 
 function formatLayout(layout: Record<string, string | boolean> | null): string {
   if (!layout) return ''
@@ -6,6 +7,17 @@ function formatLayout(layout: Record<string, string | boolean> | null): string {
   return `layout(${Object.entries(layout)
     .map(([k, v]) => (v === true ? k : `${k}=${v}`))
     .join(',')})`
+}
+
+function formatBinaryOperand(node: Expression, minimumPrecedence: number): string {
+  const value = format(node)
+  if (
+    (node.type === 'BinaryExpression' || node.type === 'LogicalExpression') &&
+    INFIX_OPERATOR_PRECEDENCE_LEFT[node.operator] < minimumPrecedence
+  ) {
+    return `(${value})`
+  }
+  return value
 }
 
 // TODO: restore comments/whitespace with sourcemaps, WGSL support
@@ -105,8 +117,11 @@ function format(node: AST | null): string {
     case 'UpdateExpression':
       return node.prefix ? `${node.operator}${format(node.argument)}` : `${format(node.argument)}${node.operator}`
     case 'BinaryExpression':
+    case 'LogicalExpression': {
+      const precedence = INFIX_OPERATOR_PRECEDENCE_LEFT[node.operator]
+      return `${formatBinaryOperand(node.left, precedence)}${node.operator}${formatBinaryOperand(node.right, precedence + 1)}`
+    }
     case 'AssignmentExpression':
-    case 'LogicalExpression':
       return `${format(node.left)}${node.operator}${format(node.right)}`
     case 'MemberExpression':
       return node.computed
