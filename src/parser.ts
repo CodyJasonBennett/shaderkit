@@ -84,7 +84,7 @@ const POSTFIX_OPERATOR_PRECEDENCE: Record<string, Precedence> = {
   '.': Precedence.MEMBER,
 }
 
-const INFIX_OPERATOR_PRECEDENCE_LEFT: Record<string, Precedence> = {
+export const INFIX_OPERATOR_PRECEDENCE_LEFT: Record<string, Precedence> = {
   ',': Precedence.COMMA,
   '||': Precedence.LOGICAL_OR,
   '^^': Precedence.LOGICAL_XOR,
