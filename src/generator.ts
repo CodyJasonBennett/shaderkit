@@ -1,5 +1,5 @@
 import { type AST, type Expression, type Program } from './ast.js'
-import { INFIX_OPERATOR_PRECEDENCE_LEFT } from './parser.js'
+import { INFIX_OPERATOR_PRECEDENCE_LEFT, Precedence } from './parser.js'
 
 function formatLayout(layout: Record<string, string | boolean> | null): string {
   if (!layout) return ''
@@ -9,15 +9,42 @@ function formatLayout(layout: Record<string, string | boolean> | null): string {
     .join(',')})`
 }
 
-function formatBinaryOperand(node: Expression, minimumPrecedence: number): string {
-  const value = format(node)
-  if (
-    (node.type === 'BinaryExpression' || node.type === 'LogicalExpression') &&
-    INFIX_OPERATOR_PRECEDENCE_LEFT[node.operator] < minimumPrecedence
-  ) {
-    return `(${value})`
+function expressionPrecedence(node: Expression): number {
+  switch (node.type) {
+    case 'BinaryExpression':
+    case 'LogicalExpression':
+      return INFIX_OPERATOR_PRECEDENCE_LEFT[node.operator]
+    case 'AssignmentExpression':
+      return Precedence.ASSIGN
+    case 'ConditionalExpression':
+      return Precedence.TERNARY
+    case 'UnaryExpression':
+    case 'UpdateExpression':
+      return node.prefix ? Precedence.UNARY_PREFIX : Precedence.UNARY_POSTFIX
+    case 'ArrayExpression':
+    case 'CallExpression':
+    case 'MemberExpression':
+      return Precedence.UNARY_POSTFIX
+    case 'Identifier':
+    case 'Literal':
+      return Infinity
   }
-  return value
+}
+
+function formatOperand(node: Expression, minimumPrecedence: number): string {
+  const value = format(node)
+  return expressionPrecedence(node) < minimumPrecedence ? `(${value})` : value
+}
+
+function formatArgument(node: Expression): string {
+  return formatOperand(node, Precedence.ASSIGN)
+}
+
+function formatOperator(operator: string, right: string): string {
+  // A single + or - must not consume the start of the following operator
+  return (operator === '+' || operator === '-') && right.startsWith(operator)
+    ? `${operator} ${right}`
+    : `${operator}${right}`
 }
 
 // TODO: restore comments/whitespace with sourcemaps, WGSL support
@@ -99,7 +126,7 @@ function format(node: AST | null): string {
       return `${layout}${qualifiers}${format(head.typeSpecifier)} ${node.declarations.map(format).join(',')};`
     }
     case 'VariableDeclarator': {
-      const init = node.init ? `=${format(node.init)}` : ''
+      const init = node.init ? `=${formatArgument(node.init)}` : ''
       return `${format(node.id)}${init}`
     }
     case 'StructuredBufferDeclaration': {
@@ -112,25 +139,32 @@ function format(node: AST | null): string {
     case 'StructDeclaration':
       return `struct ${format(node.id)}{${node.members.map(format).join('')}};`
     case 'ArrayExpression':
-      return `${format(node.typeSpecifier)}(${node.elements.map(format).join(',')})`
+      return `${format(node.typeSpecifier)}(${node.elements.map(formatArgument).join(',')})`
     case 'UnaryExpression':
     case 'UpdateExpression':
-      return node.prefix ? `${node.operator}${format(node.argument)}` : `${format(node.argument)}${node.operator}`
+      return node.prefix
+        ? formatOperator(node.operator, formatOperand(node.argument, Precedence.UNARY_PREFIX))
+        : `${formatOperand(node.argument, Precedence.UNARY_POSTFIX)}${node.operator}`
     case 'BinaryExpression':
     case 'LogicalExpression': {
       const precedence = INFIX_OPERATOR_PRECEDENCE_LEFT[node.operator]
-      return `${formatBinaryOperand(node.left, precedence)}${node.operator}${formatBinaryOperand(node.right, precedence + 1)}`
+      const left = formatOperand(node.left, precedence)
+      const right = formatOperand(node.right, precedence + 1)
+      return `${left}${formatOperator(node.operator, right)}`
     }
     case 'AssignmentExpression':
-      return `${format(node.left)}${node.operator}${format(node.right)}`
-    case 'MemberExpression':
-      return node.computed
-        ? `${format(node.object)}[${format(node.property)}]`
-        : `${format(node.object)}.${format(node.property)}`
-    case 'ConditionalExpression':
-      return `${format(node.test)}?${format(node.alternate)}:${format(node.consequent)}`
+      return `${formatOperand(node.left, Precedence.UNARY_PREFIX)}${node.operator}${formatArgument(node.right)}`
+    case 'MemberExpression': {
+      const object = formatOperand(node.object, Precedence.UNARY_POSTFIX)
+      const property = format(node.property)
+      return node.computed ? `${object}[${property}]` : `${object}.${property}`
+    }
+    case 'ConditionalExpression': {
+      const test = formatOperand(node.test, Precedence.TERNARY + 1)
+      return `${test}?${format(node.alternate)}:${formatArgument(node.consequent)}`
+    }
     case 'CallExpression':
-      return `${format(node.callee)}(${node.arguments.map(format).join(',')})`
+      return `${formatOperand(node.callee, Precedence.UNARY_POSTFIX)}(${node.arguments.map(formatArgument).join(',')})`
     case 'Program':
       return `${node.body.map(format).join('')}`
     default:

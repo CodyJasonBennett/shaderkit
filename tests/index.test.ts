@@ -268,3 +268,20 @@ describe('minify', () => {
     }
   })
 })
+
+// TODO: remove when implemented through AST
+describe('WGSL minify', () => {
+  it('keeps subtraction and negation separate when stripping whitespace and comments', () => {
+    const source = 'fn f(a: i32) -> i32 { let b = a - -a; return b - /* negate */ -a; }'
+    expect(minify(source)).toBe('fn f(a:i32)->i32{let b=a- -a;return b- -a;}')
+  })
+
+  it('keeps an existing decrement operator compact', () => {
+    expect(minify('fn f() { var x = 2; x--; }')).toBe('fn f(){var x=2;x--;}')
+  })
+})
+
+it('preserves separate subtraction and negation operators and unary prefixes', () => {
+  const source = 'fn main()->f32{let a=1.0;let b=a- -a;return b;}'
+  expect(minify(source)).toBe(source)
+})

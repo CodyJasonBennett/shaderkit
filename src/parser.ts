@@ -46,18 +46,19 @@ import { type Token, tokenize } from './tokenizer.js'
 // https://matklad.github.io/2020/04/13/simple-but-powerful-pratt-parsing.html
 
 // 5.1 Operators
-enum Precedence {
+export enum Precedence {
   LOWEST,
   COMMA,
   ASSIGN,
+  TERNARY,
   LOGICAL_OR,
   LOGICAL_XOR,
   LOGICAL_AND,
   BITWISE_OR,
   BITWISE_XOR,
   BITWISE_AND,
-  TERNARY,
-  COMPARE,
+  EQUALITY,
+  RELATIONAL,
   SHIFT,
   ADD,
   MULTIPLY,
@@ -92,12 +93,12 @@ export const INFIX_OPERATOR_PRECEDENCE_LEFT: Record<string, Precedence> = {
   '|': Precedence.BITWISE_OR,
   '^': Precedence.BITWISE_XOR,
   '&': Precedence.BITWISE_AND,
-  '==': Precedence.COMPARE,
-  '>': Precedence.COMPARE,
-  '>=': Precedence.COMPARE,
-  '<': Precedence.COMPARE,
-  '<=': Precedence.COMPARE,
-  '!=': Precedence.COMPARE,
+  '==': Precedence.EQUALITY,
+  '>': Precedence.RELATIONAL,
+  '>=': Precedence.RELATIONAL,
+  '<': Precedence.RELATIONAL,
+  '<=': Precedence.RELATIONAL,
+  '!=': Precedence.EQUALITY,
   '<<': Precedence.SHIFT,
   '>>': Precedence.SHIFT,
   '+': Precedence.ADD,
@@ -333,7 +334,7 @@ function parseExpression(tokens: Tokens, minBindingPower: number = 0): Expressio
       if (token.value === '?') {
         const mhs = parseExpression(tokens, 0)
         consume(tokens, ':')
-        const rhs = parseExpression(tokens, rightBindingPower)
+        const rhs = parseExpression(tokens, Precedence.COMMA)
         lhs = { type: 'ConditionalExpression', test: lhs, alternate: mhs, consequent: rhs }
       } else {
         const rhs = parseExpression(tokens, rightBindingPower)
