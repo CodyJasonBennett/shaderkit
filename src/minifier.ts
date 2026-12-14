@@ -47,8 +47,9 @@ function minifyLegacy(
     if (token.value === '{' && isName(tokens[i - 1]?.value)) blockIndex = i - 1
     else if (token.value === '}') blockIndex = -1
 
-    // Pad alphanumeric tokens
-    if (isWord(token.value) && isWord(tokens[i - 1]?.value)) minified += ' '
+    // Keep words and separate minus tokens from merging.
+    const previous = tokens[i - 1]?.value
+    if ((isWord(token.value) && isWord(previous)) || (token.value === '-' && previous === '-')) minified += ' '
 
     let prefix = token.value
     if (tokens[i - 1]?.value === '.') {
