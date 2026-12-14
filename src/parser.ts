@@ -233,6 +233,19 @@ function consume(tokens: Tokens, expected?: string, ignorePreprocessor: boolean 
   return token
 }
 
+function parseArgumentsAfterOpen(tokens: Tokens): Expression[] {
+  const args: Expression[] = []
+  while (peek(tokens)?.value !== ')') {
+    args.push(parseExpression(tokens, Precedence.COMMA))
+    if (peek(tokens)?.value !== ',') break
+    consume(tokens, ',')
+    // A directive can supply the next argument when the statement is hoisted
+    if (peek(tokens, 0, false)?.value === ')') throw new SyntaxError('Expected argument after comma')
+  }
+  consume(tokens, ')')
+  return args
+}
+
 function parseExpression(tokens: Tokens, minBindingPower: number = 0): Expression {
   let token = consume(tokens)
 
@@ -256,8 +269,12 @@ function parseExpression(tokens: Tokens, minBindingPower: number = 0): Expressio
     throw new SyntaxError(`Unexpected token: "${token.value}"`)
   }
 
+  // Parenthesized expressions are primary expressions, even when the inner node is binary
+  let unary = true
   while (hasNextToken(tokens)) {
-    token = peek(tokens)!
+    const next = peek(tokens)
+    if (!next) break
+    token = next
 
     if (token.value in POSTFIX_OPERATOR_PRECEDENCE) {
       const leftBindingPower = POSTFIX_OPERATOR_PRECEDENCE[token.value]
@@ -266,29 +283,14 @@ function parseExpression(tokens: Tokens, minBindingPower: number = 0): Expressio
       consume(tokens)
 
       if (token.value === '(') {
-        const args: Expression[] = []
-
-        while (peek(tokens)?.value !== ')') {
-          args.push(parseExpression(tokens, Precedence.COMMA))
-          if (peek(tokens)?.value !== ')') consume(tokens, ',')
-        }
-        consume(tokens, ')')
-
-        lhs = { type: 'CallExpression', callee: lhs, arguments: args }
+        lhs = { type: 'CallExpression', callee: lhs, arguments: parseArgumentsAfterOpen(tokens) }
       } else if (token.value === '[') {
         const rhs = peek(tokens)?.value !== ']' ? parseExpression(tokens, 0) : null
         consume(tokens, ']')
 
         if (peek(tokens)?.value === '(') {
           consume(tokens, '(')
-          const elements: Expression[] = []
-
-          while (peek(tokens)?.value !== ')') {
-            elements.push(parseExpression(tokens, Precedence.COMMA))
-            if (peek(tokens)?.value !== ')') consume(tokens, ',')
-          }
-          consume(tokens, ')')
-
+          const elements = parseArgumentsAfterOpen(tokens)
           const typeSpecifier: ArraySpecifier = {
             type: 'ArraySpecifier',
             typeSpecifier: lhs as Identifier,
@@ -296,9 +298,12 @@ function parseExpression(tokens: Tokens, minBindingPower: number = 0): Expressio
           }
           lhs = { type: 'ArrayExpression', typeSpecifier, elements }
         } else {
-          lhs = { type: 'MemberExpression', object: lhs, property: rhs!, computed: true }
+          if (!rhs) throw new SyntaxError('Expected index expression')
+          lhs = { type: 'MemberExpression', object: lhs, property: rhs, computed: true }
         }
       } else if (token.value === '.') {
+        const field = peek(tokens)
+        if (field?.type !== 'identifier' && field?.type !== 'keyword') throw new SyntaxError('Expected field name')
         const rhs = parseExpression(tokens, leftBindingPower)
         lhs = { type: 'MemberExpression', object: lhs, property: rhs, computed: false }
       } else if (token.value === '--' || token.value === '++') {
@@ -315,6 +320,7 @@ function parseExpression(tokens: Tokens, minBindingPower: number = 0): Expressio
 
       consume(tokens)
 
+      unary = false
       if (token.value === '||' || token.value === '&&' || token.value === '^^') {
         const rhs = parseExpression(tokens, rightBindingPower)
         lhs = { type: 'LogicalExpression', operator: token.value, left: lhs, right: rhs }
@@ -331,6 +337,8 @@ function parseExpression(tokens: Tokens, minBindingPower: number = 0): Expressio
 
       consume(tokens)
 
+      if (token.value !== '?' && !unary) throw new SyntaxError('Expected unary expression before assignment')
+      unary = false
       if (token.value === '?') {
         const mhs = parseExpression(tokens, 0)
         consume(tokens, ':')
@@ -382,6 +390,8 @@ function parseVariableDeclarator(
   qualifiers: (ConstantQualifier | InterpolationQualifier | StorageQualifier | PrecisionQualifier)[],
   layout: Record<string, string | boolean> | null,
 ): VariableDeclarator {
+  const name = peek(tokens)
+  if (name?.type !== 'identifier' && name?.type !== 'keyword') throw new SyntaxError('Expected declarator name')
   const id = parseTypeSpecifier(tokens) as Identifier
 
   let init: Expression | null = null
@@ -404,21 +414,9 @@ function parseCondition(tokens: Tokens): Condition {
 
   const typeSpecifier = parseTypeSpecifier(tokens)
 
-  const declarations: VariableDeclarator[] = []
-
-  if (peek(tokens)?.value !== ';') {
-    while (hasNextToken(tokens)) {
-      declarations.push(parseVariableDeclarator(tokens, typeSpecifier, qualifiers, null))
-
-      if (peek(tokens)?.value === ',') {
-        consume(tokens, ',')
-      } else {
-        break
-      }
-    }
-  }
-
-  return { type: 'VariableDeclaration', declarations }
+  const declaration = parseVariableDeclarator(tokens, typeSpecifier, qualifiers, null)
+  if (!declaration.init) throw new SyntaxError('Expected initializer in condition')
+  return { type: 'VariableDeclaration', declarations: [declaration] }
 }
 
 function parseVariable(
@@ -427,18 +425,10 @@ function parseVariable(
   qualifiers: (ConstantQualifier | InterpolationQualifier | StorageQualifier | PrecisionQualifier)[] = [],
   layout: Record<string, string | boolean> | null = null,
 ): VariableDeclaration {
-  const declarations: VariableDeclarator[] = []
-
-  if (peek(tokens)?.value !== ';') {
-    while (hasNextToken(tokens)) {
-      declarations.push(parseVariableDeclarator(tokens, typeSpecifier, qualifiers, layout))
-
-      if (peek(tokens)?.value === ',') {
-        consume(tokens, ',')
-      } else {
-        break
-      }
-    }
+  const declarations = [parseVariableDeclarator(tokens, typeSpecifier, qualifiers, layout)]
+  while (peek(tokens)?.value === ',') {
+    consume(tokens, ',')
+    declarations.push(parseVariableDeclarator(tokens, typeSpecifier, qualifiers, layout))
   }
 
   consume(tokens, ';')
@@ -486,7 +476,9 @@ function parseFunction(
 
     params.push({ type: 'FunctionParameter', id, qualifiers, typeSpecifier })
 
-    if (peek(tokens)?.value === ',') consume(tokens, ',')
+    if (peek(tokens)?.value !== ',') break
+    consume(tokens, ',')
+    if (peek(tokens)?.value === ')') throw new SyntaxError('Expected parameter after comma')
   }
 
   consume(tokens, ')')
@@ -583,31 +575,20 @@ function parseIndeterminate(
   }
 }
 
-function parseStruct(tokens: Tokens): StructDeclaration {
+function parseStruct(tokens: Tokens): [StructDeclaration] | [StructDeclaration, VariableDeclaration] {
   consume(tokens, 'struct')
-  const id: Identifier = { type: 'Identifier', name: consume(tokens).value }
-  consume(tokens, '{')
-  const members: VariableDeclaration[] = []
-  while (peek(tokens, 0, false) && peek(tokens, 0, false)!.value !== '}') {
-    members.push(...(parseStatements(tokens) as unknown as VariableDeclaration[]))
+  const name = consume(tokens)
+  if (name.type !== 'identifier') throw new SyntaxError('Expected struct name')
+  const id: Identifier = { type: 'Identifier', name: name.value }
+  const members = parseBlock(tokens).body as VariableDeclaration[]
+  const declaration: StructDeclaration = { type: 'StructDeclaration', id, members }
+
+  // The AST represents the type and its instances as adjacent declarations in the same scope
+  if (peek(tokens)?.value === ';') {
+    consume(tokens, ';')
+    return [declaration]
   }
-  consume(tokens, '}')
-
-  // Hack to append a separate variable declaration in the next iterator
-  // `struct a {} name;` is parsed as `struct a {}; a name;`
-  if (peek(tokens)?.type === 'identifier') {
-    const type = id.name
-    const name = consume(tokens).value
-    tokens.list.push(
-      { type: 'identifier', value: type },
-      { type: 'identifier', value: name },
-      { type: 'symbol', value: ';' },
-    )
-  }
-
-  consume(tokens, ';')
-
-  return { type: 'StructDeclaration', id, members }
+  return [declaration, parseVariable(tokens, { ...id })]
 }
 
 function parseContinue(tokens: Tokens): ContinueStatement {
@@ -731,23 +712,17 @@ function parseSwitch(tokens: Tokens): SwitchStatement {
   consume(tokens, 'switch')
   const discriminant = parseExpression(tokens)
 
+  consume(tokens, '{')
   const cases: SwitchCase[] = []
-  while (hasNextToken(tokens)) {
+  while (peek(tokens, 0, false)?.value !== '}') {
     const token = consume(tokens)
-    if (token.value === '}') break
-
-    if (token.value === 'case') {
-      const test = parseExpression(tokens)
-      consume(tokens, ':')
-      const consequent = parseStatements(tokens)
-      cases.push({ type: 'SwitchCase', test, consequent })
-    } else if (token.value === 'default') {
-      const test = null
-      consume(tokens, ':')
-      const consequent = parseStatements(tokens)
-      cases.push({ type: 'SwitchCase', test, consequent })
-    }
+    if (token.value !== 'case' && token.value !== 'default') throw new SyntaxError('Expected switch label')
+    const test = token.value === 'case' ? parseExpression(tokens) : null
+    consume(tokens, ':')
+    const consequent = parseStatements(tokens, true)
+    cases.push({ type: 'SwitchCase', test, consequent })
   }
+  consume(tokens, '}')
 
   return { type: 'SwitchStatement', discriminant, cases }
 }
@@ -841,11 +816,12 @@ function isVariable(tokens: Tokens): boolean {
 }
 
 function parseStatement(tokens: Tokens): Statement {
-  const token = peek(tokens, 0, false)!
+  const token = peek(tokens, 0, false)
+  if (!token) throw new SyntaxError('Expected statement')
+
   let statement: Statement | null = null
 
   if (token.value === '#') statement = parsePreprocessor(tokens)
-  else if (token.value === 'struct') statement = parseStruct(tokens)
   else if (token.value === 'continue') statement = parseContinue(tokens)
   else if (token.value === 'break') statement = parseBreak(tokens)
   else if (token.value === 'discard') statement = parseDiscard(tokens)
@@ -863,35 +839,32 @@ function parseStatement(tokens: Tokens): Statement {
     statement = { type: 'EmptyStatement' }
   } else {
     const expression = parseExpression(tokens)
-    if (peek(tokens)?.value === ',') consume(tokens, ';')
-    else consume(tokens, ';')
+    consume(tokens, ';')
     statement = { type: 'ExpressionStatement', expression }
   }
 
   return statement
 }
 
-function parseStatements(tokens: Tokens): Statement[] {
+function parseStatements(tokens: Tokens, inSwitch = false): Statement[] {
   const body: Statement[] = []
-  let scopeIndex = 0
 
   while (true) {
     const token = peek(tokens, 0, false)
-    if (!token) break
-
-    scopeIndex += getScopeDelta(token)
-    if (scopeIndex < 0 || token.value === '}') break
-
-    if (token.value === 'case' || token.value === 'default') break
+    if (!token || token.value === '}') break
+    if (token.value === 'case' || token.value === 'default') {
+      if (inSwitch) break
+      throw new SyntaxError('Unexpected switch label')
+    }
 
     tokens.encounteredMacro = false
     const start = tokens.cursor
-    const statement = parseStatement(tokens)
+    const statements = token.value === 'struct' ? parseStruct(tokens) : [parseStatement(tokens)]
     if (tokens.encounteredMacro) {
       const hoistedTokens = hoistPreprocessorDirectives(tokens.list.slice(start, tokens.cursor))
       body.push(...parseStatements({ list: hoistedTokens, cursor: 0 }))
     } else {
-      body.push(statement)
+      body.push(...statements)
     }
   }
 
@@ -907,6 +880,10 @@ function parseBlock(tokens: Tokens): BlockStatement {
 
 // TODO: validate block versus sub-statements for GLSL/WGSL
 function parseBlockOrStatement(tokens: Tokens): BlockStatement | Statement {
+  if (peek(tokens)?.value === 'struct') {
+    const body = parseStruct(tokens)
+    return body.length === 1 ? body[0] : { type: 'BlockStatement', body }
+  }
   if (peek(tokens)?.value === '{') {
     return parseBlock(tokens)
   } else {
@@ -932,5 +909,8 @@ export function parse(code: string): Program {
     cursor: 0,
   }
 
-  return { type: 'Program', body: parseStatements(tokens) }
+  const body = parseStatements(tokens)
+  const trailing = peek(tokens, 0, false)
+  if (trailing) throw new SyntaxError(`Unexpected token: "${trailing.value}"`)
+  return { type: 'Program', body }
 }

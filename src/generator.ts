@@ -1,4 +1,4 @@
-import { type AST, type Expression, type Program } from './ast.js'
+import { type AST, type Condition, type Expression, type Program } from './ast.js'
 import { INFIX_OPERATOR_PRECEDENCE_LEFT, Precedence } from './parser.js'
 
 function formatLayout(layout: Record<string, string | boolean> | null): string {
@@ -45,6 +45,14 @@ function formatOperator(operator: string, right: string): string {
   return (operator === '+' || operator === '-') && right.startsWith(operator)
     ? `${operator} ${right}`
     : `${operator}${right}`
+}
+
+function formatCondition(node: Condition | null): string {
+  if (node?.type !== 'VariableDeclaration') return format(node)
+  const head = node.declarations[0]
+  const layout = formatLayout(head.layout)
+  const qualifiers = head.qualifiers.length ? `${head.qualifiers.join(' ')} ` : ''
+  return `${layout}${qualifiers}${format(head.typeSpecifier)} ${node.declarations.map(format).join(',')}`
 }
 
 // TODO: restore comments/whitespace with sourcemaps, WGSL support
@@ -96,17 +104,19 @@ function format(node: AST | null): string {
     }
     case 'SwitchStatement':
       return `switch(${format(node.discriminant)}){${node.cases.map(format).join('')}}`
-    case 'SwitchCase':
-      return `case ${node.test ? format(node.test) : 'default'}:{${node.consequent.map(format).join(';')}}`
+    case 'SwitchCase': {
+      const label = node.test ? `case ${format(node.test)}` : 'default'
+      return `${label}:${node.consequent.map(format).join('')}`
+    }
     case 'WhileStatement':
-      return `while (${format(node.test).replace(';', '')}) ${format(node.body)}`
+      return `while (${formatCondition(node.test)}) ${format(node.body)}`
     case 'DoWhileStatement':
       return `do ${format(node.body)}while(${format(node.test)});`
-    case 'ForStatement':
-      return `for(${format(node.init)};${format(node.test)};${format(node.update)})${format(node.body)}`.replaceAll(
-        ';;',
-        ';',
-      )
+    case 'ForStatement': {
+      const init = formatCondition(node.init)
+      const test = formatCondition(node.test)
+      return `for(${init};${test};${format(node.update)})${format(node.body)}`
+    }
     case 'FunctionDeclaration': {
       const qualifiers = node.qualifiers.length ? `${node.qualifiers.join(' ')} ` : '' // precision
       const body = node.body ? format(node.body) : ';'
@@ -120,10 +130,7 @@ function format(node: AST | null): string {
       return `${qualifiers}${format(node.typeSpecifier)}${id}`
     }
     case 'VariableDeclaration': {
-      const head = node.declarations[0]
-      const layout = formatLayout(head.layout)
-      const qualifiers = head.qualifiers.length ? `${head.qualifiers.join(' ')} ` : ''
-      return `${layout}${qualifiers}${format(head.typeSpecifier)} ${node.declarations.map(format).join(',')};`
+      return formatCondition(node) + ';'
     }
     case 'VariableDeclarator': {
       const init = node.init ? `=${formatArgument(node.init)}` : ''

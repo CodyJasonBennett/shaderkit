@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { tokenize, minify } from 'shaderkit'
+import { tokenize, minify, parse, generate } from 'shaderkit'
 import { glslang } from './shaders/glslang'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
@@ -284,4 +284,78 @@ describe('WGSL minify', () => {
 it('preserves separate subtraction and negation operators and unary prefixes', () => {
   const source = 'fn main()->f32{let a=1.0;let b=a- -a;return b;}'
   expect(minify(source)).toBe(source)
+})
+
+// TODO: reorganize to prefer this pattern
+describe('GLSL ES 3', () => {
+  const shader = (body: string) => `#version 300 es\nprecision highp float;void main(){${body}}`
+
+  it.each([
+    'for(;;)break;',
+    'int i=0;for(i=0;;i++)break;',
+    'for(int i=0;;i++)break;',
+    'int i=0;for(;i<2;)i++;',
+    'int i=0;for(;bool b=i<2;i++){}',
+    'int i=0;while (bool b=i++<2) {}',
+    'for(;;){if(true);;break;}',
+    'for(;;){for(;;)break;break;}',
+    'int i=0;switch(i){}',
+    'int i=0;switch(i){case 0:i++;break;default:i--;break;}',
+    'int i=0;switch(i){case 0:case 1:i++;break;}',
+    'int i=0;switch(i){case 0:int x=1;break;case 1:x=2;break;}',
+    'int i=0;switch(i){case 0:{int x=1;break;}default:{int x=2;break;}}',
+    'int i=0;switch(i){case 0:switch(i){default:break;}break;default:break;}',
+    'int i=0,j=1;int k=i+++ ++j;',
+    'int a=0,b=1;int c=true?a,b:a=1;',
+  ])('preserves statement boundaries and scope in %s', (body) => {
+    const source = shader(body)
+    const program = parse(source)
+    expect(generate(program, { target: 'GLSL' }).trim()).toBe(source)
+    expect(minify(source)).toBe(source)
+    expect(parse(minify(source))).toStrictEqual(program)
+  })
+
+  it.each([
+    ['struct S{int x;} s;s.x=1;', 'struct S{int x;};S s;s.x=1;'],
+    ['struct S{int x;} a,b[2];b[1]=a;', 'struct S{int x;};S a,b[2];b[1]=a;'],
+    ['{struct S{int x;} s=S(1);s.x++;}', '{struct S{int x;};S s=S(1);s.x++;}'],
+    ['if(true)struct S{int x;} s;', 'if(true){struct S{int x;};S s;}'],
+  ])('keeps named struct instances in their original scope in %s', (input, output) => {
+    expect(minify(shader(input))).toBe(shader(output))
+    expect(parse(shader(input))).toStrictEqual(parse(shader(output)))
+  })
+
+  it('keeps global instances before their first use', () => {
+    expect(minify('struct S{int x;} s;void main(){s.x=1;}')).toBe('struct S{int x;};S s;void main(){s.x=1;}')
+  })
+
+  it('distinguishes assignment syntax from l-value', () => {
+    expect(minify('(a+b)=c;')).toBe('(a+b)=c;')
+    expect(minify('a=b=c;')).toBe('a=b=c;')
+  })
+
+  it.each([
+    'a+b=c;',
+    'a||b+=c;',
+    'void main(){} }',
+    'void main(){case 0:break;}',
+    'void main(){default:break;}',
+    'switch(i) case 0:break;',
+    'switch(i){case 0:break;',
+    'switch(i){default break;}',
+    'switch(i){i++;case 0:break;}',
+    'for(;)break;',
+    'while(bool b){}',
+    'for(;bool a=true,b=false;){}',
+    'void f(int a,){}',
+    'void f(int a int b){}',
+    'int a,;',
+    'f(a,);',
+    'float[2](1.,2.,);',
+    'x=a[];',
+    'x=a.(b+c);',
+    'void main(){if(true)',
+  ])('rejects malformed syntax in %s', (source) => {
+    expect(() => parse(source)).toThrow(SyntaxError)
+  })
 })
